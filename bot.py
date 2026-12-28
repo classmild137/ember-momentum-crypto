@@ -39,6 +39,9 @@ HL = "https://api.hyperliquid.xyz/info"
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
 COINS = ["BTC", "ETH", "SOL", "HYPE", "NEAR", "XRP", "ZEC"]
+# Venue quantity precision per coin (Hyperliquid szDecimals); sending more
+# decimals than this is refused with 422.
+QTY_DECIMALS = {"BTC": 5, "ETH": 4, "SOL": 2, "HYPE": 2, "NEAR": 1, "XRP": 0, "ZEC": 2}
 GROSS_CAP = 0.30          # max sum |weight| as a fraction of equity
 NAME_CAP = 0.08           # max |weight| for one coin
 DRIFT_USD = 600.0         # ignore rebalances smaller than this
@@ -145,7 +148,7 @@ class Bot:
         # than a jumpy one for the same score.
         weights = {}
         for coin, score in scores.items():
-            raw = score * 0.022 / max(stats[coin]["vol_d"], 0.008)
+            raw = score * 0.0024 / max(stats[coin]["vol_d"], 0.008)
             weights[coin] = max(-NAME_CAP, min(NAME_CAP, raw))
 
         # Beta steering: only lean net-long/short BTC beta when the whole
@@ -173,7 +176,8 @@ class Bot:
 
     # ---- trading -----------------------------------------------------
     def place(self, coin, delta_usd, mark):
-        qty = math.floor(abs(delta_usd) / mark * 1e6) / 1e6
+        dec = QTY_DECIMALS[coin]
+        qty = math.floor(abs(delta_usd) / mark * 10 ** dec) / 10 ** dec
         if qty <= 0:
             return False
         self.state["seq"] += 1
@@ -184,19 +188,25 @@ class Bot:
             "asset_class": "crypto",
             "side": "buy" if delta_usd > 0 else "sell",
             "type": "market",
-            "qty": f"{qty:.6f}",
+            "qty": f"{qty:.{dec}f}",
             "time_in_force": "gtc",
         }
         try:
             accepted = http_json(API + "/v1/orders", order, key=self.key)
         except Exception as exc:  # refused orders are not fills; retry next cycle
-            log(f"{coin} order refused ({tag}): {exc}")
+            detail = ""
+            if hasattr(exc, "read"):
+                try:
+                    detail = exc.read()[:200].decode(errors="replace")
+                except Exception:
+                    pass
+            log(f"{coin} order refused ({tag}): {exc} {detail}")
             self.save()
             return False
         self.state["orders_accepted"] += 1
         self.state["orders_tagged"] += 1
         status = (accepted.get("order") or {}).get("status", "accepted")
-        log(f"{order['side']} {qty:.6f} {order['symbol']} ~${abs(delta_usd):,.0f} "
+        log(f"{order['side']} {qty:.{dec}f} {order['symbol']} ~${abs(delta_usd):,.0f} "
             f"id={tag} status={status}")
         self.save()
         return True
